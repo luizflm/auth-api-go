@@ -78,3 +78,32 @@ func TestGetEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadDatabaseURL(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		value string
+		unset bool
+	}{
+		{name: "unset", unset: true},
+		{name: "empty"},
+		{name: "configured", value: "postgres://user:password@localhost:5432/auth_api?sslmode=disable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PORT", "8080")
+			t.Setenv("DATABASE_URL", tt.value)
+			if tt.unset {
+				if err := os.Unsetenv("DATABASE_URL"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.DatabaseURL != tt.value {
+				t.Fatal("Load().DatabaseURL does not match the environment")
+			}
+		})
+	}
+}

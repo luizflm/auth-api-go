@@ -7,7 +7,8 @@ import (
 )
 
 type Config struct {
-	Port string
+	Port        string
+	DatabaseURL string
 }
 
 func Load() (Config, error) {
@@ -18,7 +19,10 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("PORT must be an integer between 1 and 65535")
 	}
 
-	return Config{Port: port}, nil
+	return Config{
+		Port:        port,
+		DatabaseURL: getEnv("DATABASE_URL", ""),
+	}, nil
 }
 
 func getEnv(key, fallback string) string {
