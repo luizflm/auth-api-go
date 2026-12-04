@@ -1,6 +1,7 @@
 package logx
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"strings"
@@ -35,4 +36,17 @@ func redact(_ []string, a slog.Attr) slog.Attr {
 		return slog.String(a.Key, "[redacted]")
 	}
 	return a
+}
+
+type loggerKey struct{}
+
+func WithLogger(ctx context.Context, logger *slog.Logger) context.Context {
+	return context.WithValue(ctx, loggerKey{}, logger)
+}
+
+func FromContext(ctx context.Context) *slog.Logger {
+	if logger, ok := ctx.Value(loggerKey{}).(*slog.Logger); ok && logger != nil {
+		return logger
+	}
+	return slog.Default()
 }

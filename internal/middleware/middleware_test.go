@@ -1,0 +1,122 @@
+package middleware_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/luizflm/auth-api-go/internal/logx"
+	"github.com/luizflm/auth-api-go/internal/middleware"
+	"github.com/stretchr/testify/require"
+)
+
+func TestApplyGeneratesANewRequestIDForEachRequest(t *testing.T) {
+	handler := middleware.Apply(http.NewServeMux())
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("X-Request-ID", "client-id")
+
+	first := serve(handler, request).Header().Get("X-Request-ID")
+	second := serve(handler, request).Header().Get("X-Request-ID")
+
+	require.NotEmpty(t, first)
+	require.NotEmpty(t, second)
+	require.NotEqual(t, "client-id", first)
+	require.NotEqual(t, first, second)
+}
+
+func TestApplyLogsTheRequestIDInMiddlewareAndHandler(t *testing.T) {
+	logs := captureLogs(t)
+	handler := middleware.Apply(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		logx.FromContext(r.Context()).Info("inside handler")
+	}))
+
+	request := httptest.NewRequest(http.MethodPost, "/register?key=private-value", nil)
+	response := serve(handler, request)
+
+	require.NotContains(t, logs.String(), "private-value")
+	requireRequestLogs(t, logs, request, response, "request started", "inside handler", "request completed")
+}
+
+func TestApplyLogsRateLimitedRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureLogs(t)
+		handler := middleware.Apply(http.NewServeMux())
+		request := httptest.NewRequest(http.MethodPost, "/register", nil)
+		for range 20 {
+			serve(handler, request)
+		}
+		logs.Reset() // Inspect only the rejected request.
+
+		response := serve(handler, request)
+
+		require.Equal(t, http.StatusTooManyRequests, response.Code)
+		requireRequestLogs(t, logs, request, response, "request started", "request completed")
+	})
+}
+
+func TestApplyRateLimitBurstAndRefill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		handler := middleware.Apply(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusCreated)
+		}))
+		request := httptest.NewRequest(http.MethodPost, "/register", nil)
+		for range 20 {
+			require.Equal(t, http.StatusCreated, serve(handler, request).Code)
+		}
+
+		rejected := serve(handler, request)
+		require.Equal(t, http.StatusTooManyRequests, rejected.Code)
+		require.Equal(t, "application/json", rejected.Result().Header.Get("Content-Type"))
+		require.JSONEq(t, `{"error":"Rate limit exceeded"}`, rejected.Body.String())
+
+		// At 10 requests per second, one more request is allowed after 100 ms.
+		time.Sleep(99 * time.Millisecond)
+		require.Equal(t, http.StatusTooManyRequests, serve(handler, request).Code)
+		time.Sleep(time.Millisecond)
+		require.Equal(t, http.StatusCreated, serve(handler, request).Code)
+		require.Equal(t, http.StatusTooManyRequests, serve(handler, request).Code)
+		require.Equal(t, 21, calls, "only accepted requests should reach the handler")
+	})
+}
+
+func serve(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	original := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(original) })
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	return &logs
+}
+
+func requireRequestLogs(t *testing.T, logs *bytes.Buffer, request *http.Request, response *httptest.ResponseRecorder, messages ...string) {
+	t.Helper()
+	id := response.Result().Header.Get("X-Request-ID")
+	require.NotEmpty(t, id)
+
+	lines := bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n"))
+	require.Len(t, lines, len(messages))
+	for i, message := range messages {
+		var record map[string]any
+		require.NoError(t, json.Unmarshal(lines[i], &record))
+		require.Equal(t, message, record["msg"])
+		require.Equal(t, id, record["request_id"], message)
+		require.Equal(t, request.Method, record["method"], message)
+		require.Equal(t, request.URL.Path, record["path"], message)
+		if message == "request completed" {
+			require.Contains(t, record, "duration")
+		}
+	}
+}

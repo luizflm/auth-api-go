@@ -6,11 +6,12 @@ import (
 
 	_ "github.com/luizflm/auth-api-go/docs"
 	"github.com/luizflm/auth-api-go/internal/json"
+	"github.com/luizflm/auth-api-go/internal/middleware"
 	"github.com/luizflm/auth-api-go/internal/user"
 	httpSwagger "github.com/swaggo/http-swagger/v2"
 )
 
-func NewRouter(db *sql.DB) *http.ServeMux {
+func NewRouter(db *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /swagger/", httpSwagger.Handler())
 
@@ -19,7 +20,7 @@ func NewRouter(db *sql.DB) *http.ServeMux {
 	})
 
 	registerUserRoutes(mux, db)
-	return mux
+	return middleware.Apply(mux)
 }
 
 func registerUserRoutes(mux *http.ServeMux, db *sql.DB) {

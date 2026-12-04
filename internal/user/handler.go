@@ -2,7 +2,7 @@ package user
 
 import (
 	"errors"
-	"log/slog"
+	"github.com/luizflm/auth-api-go/internal/logx"
 	"net/http"
 
 	"github.com/luizflm/auth-api-go/internal/json"
@@ -52,7 +52,7 @@ func (h Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrEmailAlreadyExists):
 			json.WriteError(w, http.StatusConflict, ErrEmailAlreadyExists.Error())
 		default:
-			slog.Error("user registration failed",
+			logx.FromContext(r.Context()).Error("user registration failed",
 				"route", r.Pattern, "status", http.StatusInternalServerError, "error", err)
 			json.WriteError(w, http.StatusInternalServerError, "internal server error")
 		}
