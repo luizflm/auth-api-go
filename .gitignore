@@ -1,0 +1,14 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+/.aws/
+
+# Go build and test output
+/api
+/api.exe
+/bin/
+*.test
+*.test.exe
+/coverage.out
+/coverage.html

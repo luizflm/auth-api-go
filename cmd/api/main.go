@@ -3,19 +3,23 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/luizflm/auth-api-go/internal/config"
 	"github.com/luizflm/auth-api-go/internal/database"
+	"github.com/luizflm/auth-api-go/internal/logx"
 	"github.com/luizflm/auth-api-go/internal/server"
 )
 
+// @title Auth API
+// @version 1
 func main() {
+	slog.SetDefault(logx.New())
 	if err := run(); err != nil {
-		log.Printf("application failed, error: %v", err)
+		slog.Error("application failed", "error", err)
 		os.Exit(1)
 	}
 }
@@ -35,11 +39,12 @@ func run() error {
 	}
 	defer db.Close()
 
-	srv := server.New(":" + cfg.Port)
-	log.Printf("HTTP server running on port %s", srv.Addr)
+	router := server.NewRouter(db)
+	srv := server.New(":"+cfg.Port, router)
+	slog.Info("starting HTTP server", "addr", srv.Addr)
 	if err := server.Run(ctx, srv); err != nil {
 		return err
 	}
-	log.Print("HTTP server stopped")
+	slog.Info("HTTP server stopped", "addr", srv.Addr)
 	return nil
 }
