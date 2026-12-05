@@ -7,6 +7,7 @@ import (
 )
 
 func TestLoad(t *testing.T) {
+	t.Setenv("JWT_SECRET", strings.Repeat("x", 32))
 	for _, tt := range []struct {
 		name    string
 		value   string
@@ -50,6 +51,44 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadJWTSecret(t *testing.T) {
+	t.Setenv("PORT", "8080")
+	for _, tt := range []struct {
+		name    string
+		value   string
+		unset   bool
+		wantErr bool
+	}{
+		{name: "unset", unset: true, wantErr: true},
+		{name: "empty", wantErr: true},
+		{name: "31 bytes", value: strings.Repeat("x", 31), wantErr: true},
+		{name: "32 bytes", value: strings.Repeat("é", 16)},
+		{name: "33 bytes", value: strings.Repeat("x", 33)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("JWT_SECRET", tt.value)
+			if tt.unset {
+				if err := os.Unsetenv("JWT_SECRET"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Load()
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "JWT_SECRET") {
+					t.Fatalf("Load() error = %v, want error naming JWT_SECRET", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.JWTSecret != tt.value {
+				t.Fatal("Load().JWTSecret does not match the environment")
+			}
+		})
+	}
+}
+
 func TestGetEnv(t *testing.T) {
 	const key = "CONFIG_TEST_GET_ENV"
 	const fallback = "default"
@@ -80,6 +119,7 @@ func TestGetEnv(t *testing.T) {
 }
 
 func TestLoadDatabaseURL(t *testing.T) {
+	t.Setenv("JWT_SECRET", strings.Repeat("x", 32))
 	for _, tt := range []struct {
 		name  string
 		value string

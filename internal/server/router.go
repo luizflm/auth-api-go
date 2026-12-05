@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/luizflm/auth-api-go/internal/auth"
+
 	_ "github.com/luizflm/auth-api-go/docs"
 	"github.com/luizflm/auth-api-go/internal/json"
 	"github.com/luizflm/auth-api-go/internal/middleware"
@@ -20,6 +22,8 @@ func NewRouter(db *sql.DB) http.Handler {
 	})
 
 	registerUserRoutes(mux, db)
+	registerAuthRoutes(mux, db)
+
 	return middleware.Apply(mux)
 }
 
@@ -28,4 +32,11 @@ func registerUserRoutes(mux *http.ServeMux, db *sql.DB) {
 	svc := user.NewService(repo)
 	handler := user.NewHandler(svc)
 	mux.HandleFunc("POST /api/v1/register", handler.CreateUser)
+}
+
+func registerAuthRoutes(mux *http.ServeMux, db *sql.DB) {
+	repo := auth.NewRepository(db)
+	svc := auth.NewService(repo)
+	handler := auth.NewHandler(svc)
+	mux.HandleFunc("POST /api/v1/login", handler.Login)
 }

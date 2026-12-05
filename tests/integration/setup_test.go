@@ -23,6 +23,8 @@ type testSuite struct {
 
 var suite testSuite
 
+const testJWTSecret = "integration-test-signing-key-32-bytes"
+
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if testing.Short() {
@@ -81,6 +83,7 @@ func (s *testSuite) Cleanup() error {
 func setupTestServer(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Helper()
 	db := setupTestDB(t)
+	t.Setenv("JWT_SECRET", testJWTSecret)
 	ts := httptest.NewServer(server.NewRouter(db))
 	t.Cleanup(ts.Close)
 	return ts, db
