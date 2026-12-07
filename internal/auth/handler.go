@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"errors"
 	"net/http"
 
@@ -10,15 +9,11 @@ import (
 	"github.com/luizflm/auth-api-go/internal/validation"
 )
 
-type loginService interface {
-	Login(context.Context, string, string) (string, error)
-}
-
 type Handler struct {
-	service loginService
+	service authService
 }
 
-func NewHandler(service loginService) Handler {
+func NewHandler(service authService) Handler {
 	return Handler{service: service}
 }
 
@@ -28,9 +23,10 @@ type loginRequest struct {
 }
 
 type loginResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int64  `json:"expires_in"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int64  `json:"expires_in"`
 }
 
 // Login authenticates a registered user.
@@ -56,7 +52,7 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.service.Login(r.Context(), req.Email, req.Password)
+	tokens, err := h.service.Login(r.Context(), req)
 	if errors.Is(err, ErrInvalidCredentials) {
 		json.WriteError(w, http.StatusUnauthorized, ErrInvalidCredentials.Error())
 		return
@@ -69,5 +65,10 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	json.Write(w, http.StatusOK, loginResponse{AccessToken: token, TokenType: "Bearer", ExpiresIn: int64(tokenLifetime.Seconds())})
+	json.Write(w, http.StatusOK, loginResponse{
+		AccessToken:  tokens.AccessToken,
+		RefreshToken: tokens.RefreshToken,
+		TokenType:    "Bearer",
+		ExpiresIn:    int64(accessTokenLifetime.Seconds()),
+	})
 }

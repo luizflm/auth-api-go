@@ -96,7 +96,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 	}
 
 	// Tests using the shared database run sequentially so each reset is isolated.
-	_, err := suite.db.ExecContext(t.Context(), "TRUNCATE TABLE users RESTART IDENTITY")
+	_, err := suite.db.ExecContext(t.Context(), "TRUNCATE TABLE refresh_tokens, users RESTART IDENTITY")
 	require.NoError(t, err)
 	return suite.db
 }

@@ -12,10 +12,10 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-type mockLoginService func(context.Context, string, string) (string, error)
+type mockLoginService func(context.Context, loginRequest) (TokenPair, error)
 
-func (login mockLoginService) Login(ctx context.Context, email, password string) (string, error) {
-	return login(ctx, email, password)
+func (login mockLoginService) Login(ctx context.Context, req loginRequest) (TokenPair, error) {
+	return login(ctx, req)
 }
 
 const validLoginBody = `{"email":"test@example.com","password":"test-password"}`
@@ -24,15 +24,15 @@ func TestLoginHandler(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(validLoginBody))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	service := mockLoginService(func(ctx context.Context, email, password string) (string, error) {
-		return "test-token", nil
+	service := mockLoginService(func(ctx context.Context, req loginRequest) (TokenPair, error) {
+		return TokenPair{AccessToken: "test-token", RefreshToken: "test-refresh"}, nil
 	})
 
 	NewHandler(service).Login(rec, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
-	assert.JSONEq(t, `{"access_token":"test-token","token_type":"Bearer","expires_in":86400}`, rec.Body.String())
+	assert.JSONEq(t, `{"access_token":"test-token","token_type":"Bearer","expires_in":300,"refresh_token":"test-refresh"}`, rec.Body.String())
 }
 
 func TestLoginHandlerErrors(t *testing.T) {
@@ -57,9 +57,9 @@ func TestLoginHandlerErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
-			service := mockLoginService(func(context.Context, string, string) (string, error) {
+			service := mockLoginService(func(context.Context, loginRequest) (TokenPair, error) {
 				calls++
-				return "", tt.serviceErr
+				return TokenPair{}, tt.serviceErr
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(tt.body))
 			req.Header.Set("Content-Type", "application/json")

@@ -4,55 +4,52 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
-	"strconv"
-	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
-const tokenLifetime = 24 * time.Hour
-
-type credentialsRepository interface {
-	Credentials(ctx context.Context, email string) (int64, []byte, error)
+type authService interface {
+	Login(context.Context, loginRequest) (TokenPair, error)
 }
 
 type Service struct {
-	repo credentialsRepository
+	repo authRepository
 }
 
-func NewService(repo credentialsRepository) Service {
+func NewService(repo authRepository) Service {
 	return Service{repo: repo}
 }
 
-func (s Service) Login(ctx context.Context, email, password string) (string, error) {
-	id, hash, err := s.repo.Credentials(ctx, email)
-
+func (s Service) Login(ctx context.Context, req loginRequest) (TokenPair, error) {
+	id, hash, err := s.repo.Credentials(ctx, req.Email)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrInvalidCredentials
+		return TokenPair{}, ErrInvalidCredentials
 	}
 	if err != nil {
-		return "", err
+		return TokenPair{}, err
 	}
 
-	err = bcrypt.CompareHashAndPassword(hash, []byte(password))
+	err = bcrypt.CompareHashAndPassword(hash, []byte(req.Password))
 	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
-		return "", ErrInvalidCredentials
+		return TokenPair{}, ErrInvalidCredentials
 	}
 	if err != nil {
-		return "", err
+		return TokenPair{}, err
 	}
 
-	return generateToken(strconv.FormatInt(id, 10))
-}
-
-func generateToken(userID string) (string, error) {
-	claims := jwt.MapClaims{
-		"user_id": userID,
-		"exp":     time.Now().Add(time.Hour * 24).Unix(),
+	accessToken, err := GenerateAccessToken(id)
+	if err != nil {
+		return TokenPair{}, err
 	}
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(os.Getenv("JWT_SECRET")))
+	refreshToken, err := GenerateRefreshToken(id)
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	if err := s.repo.StoreRefreshToken(ctx, id, refreshToken.Claims.ID, hashToken(refreshToken.Raw), refreshToken.Claims.ExpiresAt.Time); err != nil {
+		return TokenPair{}, err
+	}
+
+	return TokenPair{AccessToken: accessToken.Raw, RefreshToken: refreshToken.Raw}, nil
 }
