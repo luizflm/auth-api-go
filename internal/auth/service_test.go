@@ -30,6 +30,10 @@ func (r *mockLoginRepository) StoreRefreshToken(context.Context, int64, string, 
 	return r.storeErr
 }
 
+func (*mockLoginRepository) RevokeRefreshToken(context.Context, string) error {
+	panic("unexpected RevokeRefreshToken call during login")
+}
+
 func TestLoginService(t *testing.T) {
 	const secret = "login-service-test-secret-32-bytes"
 	t.Setenv("JWT_SECRET", secret)

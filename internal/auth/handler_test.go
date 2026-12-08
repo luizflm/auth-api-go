@@ -18,6 +18,10 @@ func (login mockLoginService) Login(ctx context.Context, req loginRequest) (Toke
 	return login(ctx, req)
 }
 
+func (mockLoginService) Logout(context.Context, string) error {
+	panic("unexpected Logout call during login")
+}
+
 const validLoginBody = `{"email":"test@example.com","password":"test-password"}`
 
 func TestLoginHandler(t *testing.T) {

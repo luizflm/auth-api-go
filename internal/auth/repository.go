@@ -9,6 +9,7 @@ import (
 type authRepository interface {
 	Credentials(ctx context.Context, email string) (int64, []byte, error)
 	StoreRefreshToken(ctx context.Context, userID int64, tokenID, tokenHash string, expiresAt time.Time) error
+	RevokeRefreshToken(ctx context.Context, tokenID string) error
 }
 
 type Repository struct {
@@ -28,5 +29,11 @@ func (r Repository) StoreRefreshToken(ctx context.Context, userID int64, tokenID
 	_, err := r.db.ExecContext(ctx,
 		"INSERT INTO refresh_tokens (user_id, token_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)",
 		userID, tokenID, tokenHash, expiresAt)
+	return err
+}
+
+func (r Repository) RevokeRefreshToken(ctx context.Context, tokenID string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE refresh_tokens SET revoked_at = NOW()
+		WHERE token_id = $1 AND revoked_at IS NULL`, tokenID)
 	return err
 }

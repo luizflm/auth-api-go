@@ -29,6 +29,10 @@ type loginResponse struct {
 	ExpiresIn    int64  `json:"expires_in"`
 }
 
+type logoutRequest struct {
+	RefreshToken string `json:"refresh_token" validate:"required"`
+}
+
 // Login authenticates a registered user.
 //
 // @Summary Log in with email and password
@@ -71,4 +75,43 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 		TokenType:    "Bearer",
 		ExpiresIn:    int64(accessTokenLifetime.Seconds()),
 	})
+}
+
+// Logout revokes the provided refresh token.
+//
+// @Summary Log out
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param request body logoutRequest true "Refresh token to revoke"
+// @Success 204 "No Content"
+// @Failure 400 {object} json.ErrorResponse
+// @Failure 401 {object} json.ErrorResponse
+// @Failure 500 {object} json.ErrorResponse
+// @Router /api/v1/logout [post]
+func (h Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	var req logoutRequest
+	if err := json.Read(r, &req); err != nil {
+		json.WriteError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	if err := validation.Struct(req); err != nil {
+		json.WriteError(w, http.StatusBadRequest, "refresh_token is required")
+		return
+	}
+
+	err := h.service.Logout(r.Context(), req.RefreshToken)
+	if errors.Is(err, ErrInvalidRefreshToken) {
+		json.WriteError(w, http.StatusBadRequest, ErrInvalidRefreshToken.Error())
+		return
+	}
+	if err != nil {
+		logx.FromContext(r.Context()).Error("logout failed",
+			"route", r.Pattern, "status", http.StatusInternalServerError, "error", err)
+		json.WriteError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }

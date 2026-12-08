@@ -4,8 +4,10 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/luizflm/auth-api-go/internal/auth"
 	"github.com/luizflm/auth-api-go/internal/json"
 	"github.com/luizflm/auth-api-go/internal/logx"
 	"golang.org/x/time/rate"
@@ -16,6 +18,29 @@ const requestIDHeader = "X-Request-ID"
 // Apply assigns a request ID and logs each request before enforcing the rate limit.
 func Apply(next http.Handler) http.Handler {
 	return requestID(logging(rateLimit(next)))
+}
+
+func RequireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, raw, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || raw == "" {
+			json.WriteError(w, http.StatusUnauthorized, "No token provided")
+			return
+		}
+
+		claims, err := auth.Verify(raw)
+		if err != nil {
+			json.WriteError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		if claims.Type != auth.AccessTokenType {
+			json.WriteError(w, http.StatusUnauthorized, "invalid access token")
+			return
+		}
+
+		ctx := auth.WithAccessToken(r.Context(), auth.SignedToken{Raw: raw, Claims: claims})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func requestID(next http.Handler) http.Handler {

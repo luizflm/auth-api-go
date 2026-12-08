@@ -10,10 +10,40 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/luizflm/auth-api-go/internal/auth"
 	"github.com/luizflm/auth-api-go/internal/logx"
 	"github.com/luizflm/auth-api-go/internal/middleware"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRequireAuth(t *testing.T) {
+	t.Setenv("JWT_SECRET", "middleware-test-key")
+	access, err := auth.GenerateAccessToken(42)
+	require.NoError(t, err)
+	refresh, err := auth.GenerateRefreshToken(42)
+	require.NoError(t, err)
+
+	calls := 0
+	handler := middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		token, ok := auth.AccessTokenFromContext(r.Context())
+		require.True(t, ok)
+		require.Equal(t, access.Raw, token.Raw)
+		require.Equal(t, access.Claims.ID, token.Claims.ID)
+		require.Equal(t, "42", token.Claims.Subject)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, header := range []string{"", "Basic credentials", "Bearer ", "Bearer invalid", "Bearer " + refresh.Raw} {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Authorization", header)
+		require.Equal(t, http.StatusUnauthorized, serve(handler, req).Code)
+	}
+	require.Zero(t, calls)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+access.Raw)
+	require.Equal(t, http.StatusNoContent, serve(handler, req).Code)
+	require.Equal(t, 1, calls)
+}
 
 func TestApplyGeneratesANewRequestIDForEachRequest(t *testing.T) {
 	handler := middleware.Apply(http.NewServeMux())

@@ -13,6 +13,9 @@ import (
 )
 
 const (
+	AccessTokenType  = "access"
+	RefreshTokenType = "refresh"
+
 	accessTokenLifetime  = 5 * time.Minute
 	refreshTokenLifetime = 7 * 24 * time.Hour
 )
@@ -33,11 +36,11 @@ type SignedToken struct {
 }
 
 func GenerateAccessToken(userID int64) (SignedToken, error) {
-	return generateToken(userID, "access", accessTokenLifetime)
+	return generateToken(userID, AccessTokenType, accessTokenLifetime)
 }
 
 func GenerateRefreshToken(userID int64) (SignedToken, error) {
-	return generateToken(userID, "refresh", refreshTokenLifetime)
+	return generateToken(userID, RefreshTokenType, refreshTokenLifetime)
 }
 
 func generateToken(userID int64, tokenType string, lifetime time.Duration) (SignedToken, error) {
@@ -71,17 +74,34 @@ func Decode(raw string) (TokenClaims, error) {
 
 // Verify authenticates either token type. Callers can check Type for their operation.
 func Verify(raw string) (TokenClaims, error) {
+	return verifyToken(raw, jwt.WithExpirationRequired())
+}
+
+// VerifyRefreshTokenIgnoringTime authenticates a refresh token and requires an expiration
+// claim while skipping time-based checks.
+func VerifyRefreshTokenIgnoringTime(raw string) (TokenClaims, error) {
+	claims, err := verifyToken(raw, jwt.WithoutClaimsValidation())
+	if err != nil {
+		return TokenClaims{}, err
+	}
+	if claims.Type != RefreshTokenType || claims.ExpiresAt == nil {
+		return TokenClaims{}, jwt.ErrTokenInvalidClaims
+	}
+	return claims, nil
+}
+
+func verifyToken(raw string, validation jwt.ParserOption) (TokenClaims, error) {
 	var claims TokenClaims
 
 	_, err := jwt.ParseWithClaims(raw, &claims, func(*jwt.Token) (any, error) {
 		return signingKey()
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), validation)
 	if err != nil {
 		return TokenClaims{}, err
 	}
 
 	userID, err := strconv.ParseInt(claims.Subject, 10, 64)
-	if err != nil || userID <= 0 || claims.ID == "" || (claims.Type != "access" && claims.Type != "refresh") {
+	if err != nil || userID <= 0 || claims.ID == "" || (claims.Type != AccessTokenType && claims.Type != RefreshTokenType) {
 		return TokenClaims{}, jwt.ErrTokenInvalidClaims
 	}
 

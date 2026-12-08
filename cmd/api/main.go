@@ -16,6 +16,10 @@ import (
 
 // @title Auth API
 // @version 1
+// @securityDefinitions.apikey BearerAuth
+// @in header
+// @name Authorization
+// @description Use Bearer followed by your access token.
 func main() {
 	slog.SetDefault(logx.New())
 	if err := run(); err != nil {
