@@ -39,5 +39,6 @@ func registerAuthRoutes(mux *http.ServeMux, db *sql.DB) {
 	svc := auth.NewService(repo)
 	handler := auth.NewHandler(svc)
 	mux.HandleFunc("POST /api/v1/login", handler.Login)
+	mux.HandleFunc("POST /api/v1/refresh", handler.Refresh)
 	mux.Handle("POST /api/v1/logout", middleware.RequireAuth(http.HandlerFunc(handler.Logout)))
 }

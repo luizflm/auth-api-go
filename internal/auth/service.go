@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -12,6 +14,7 @@ import (
 type authService interface {
 	Login(context.Context, loginRequest) (TokenPair, error)
 	Logout(ctx context.Context, refreshToken string) error
+	Refresh(context.Context, string) (TokenPair, error)
 }
 
 type Service struct {
@@ -69,4 +72,51 @@ func (s Service) Logout(ctx context.Context, refreshToken string) error {
 	}
 
 	return s.repo.RevokeRefreshToken(ctx, claims.ID)
+}
+
+func (s Service) Refresh(ctx context.Context, raw string) (TokenPair, error) {
+	claims, err := Verify(raw)
+	if err != nil || claims.Type != RefreshTokenType {
+		return TokenPair{}, ErrInvalidRefreshToken
+	}
+
+	userID, _ := strconv.ParseInt(claims.Subject, 10, 64)
+	storedHash, err := s.repo.FindRefreshTokenByTokenId(ctx, claims.ID)
+	if errors.Is(err, ErrRefreshTokenNotFound) {
+		return TokenPair{}, s.revokeUserRefreshTokens(ctx, userID)
+	}
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	if subtle.ConstantTimeCompare([]byte(storedHash), []byte(hashToken(raw))) != 1 {
+		return TokenPair{}, ErrInvalidRefreshToken
+	}
+
+	access, err := GenerateAccessToken(userID)
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	refresh, err := GenerateRefreshToken(userID)
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	err = s.repo.RotateRefreshToken(ctx, claims.ID, userID, refresh.Claims.ID, hashToken(refresh.Raw), refresh.Claims.ExpiresAt.Time)
+	if errors.Is(err, ErrRefreshTokenNotFound) {
+		return TokenPair{}, s.revokeUserRefreshTokens(ctx, userID)
+	}
+	if err != nil {
+		return TokenPair{}, err
+	}
+
+	return TokenPair{AccessToken: access.Raw, RefreshToken: refresh.Raw}, nil
+}
+
+func (s Service) revokeUserRefreshTokens(ctx context.Context, userID int64) error {
+	if err := s.repo.RevokeAllRefreshTokensForUser(ctx, userID); err != nil {
+		return err
+	}
+	return ErrInvalidRefreshToken
 }

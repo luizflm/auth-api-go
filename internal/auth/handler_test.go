@@ -12,14 +12,25 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-type mockLoginService func(context.Context, loginRequest) (TokenPair, error)
-
-func (login mockLoginService) Login(ctx context.Context, req loginRequest) (TokenPair, error) {
-	return login(ctx, req)
+type mockAuthService struct {
+	tokens               TokenPair
+	err                  error
+	loginCalls           int
+	refreshCalls         int
+	receivedRefreshToken string
 }
 
-func (mockLoginService) Logout(context.Context, string) error {
-	panic("unexpected Logout call during login")
+func (m *mockAuthService) Login(context.Context, loginRequest) (TokenPair, error) {
+	m.loginCalls++
+	return m.tokens, m.err
+}
+func (m *mockAuthService) Refresh(_ context.Context, token string) (TokenPair, error) {
+	m.refreshCalls++
+	m.receivedRefreshToken = token
+	return m.tokens, m.err
+}
+func (*mockAuthService) Logout(context.Context, string) error {
+	panic("unexpected Logout call")
 }
 
 const validLoginBody = `{"email":"test@example.com","password":"test-password"}`
@@ -28,9 +39,7 @@ func TestLoginHandler(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(validLoginBody))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	service := mockLoginService(func(ctx context.Context, req loginRequest) (TokenPair, error) {
-		return TokenPair{AccessToken: "test-token", RefreshToken: "test-refresh"}, nil
-	})
+	service := &mockAuthService{tokens: TokenPair{AccessToken: "test-token", RefreshToken: "test-refresh"}}
 
 	NewHandler(service).Login(rec, req)
 
@@ -60,11 +69,7 @@ func TestLoginHandlerErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := 0
-			service := mockLoginService(func(context.Context, loginRequest) (TokenPair, error) {
-				calls++
-				return TokenPair{}, tt.serviceErr
-			})
+			service := &mockAuthService{err: tt.serviceErr}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(tt.body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -72,10 +77,58 @@ func TestLoginHandlerErrors(t *testing.T) {
 			NewHandler(service).Login(rec, req)
 
 			if tt.serviceErr == nil {
-				assert.Zero(t, calls)
+				assert.Zero(t, service.loginCalls)
 			} else {
-				assert.Equal(t, 1, calls)
+				assert.Equal(t, 1, service.loginCalls)
 			}
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.JSONEq(t, fmt.Sprintf(`{"error":%q}`, tt.wantError), rec.Body.String())
+		})
+	}
+}
+
+const validRefreshBody = `{"refresh_token":"old-refresh"}`
+
+func TestRefreshHandler(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/refresh", strings.NewReader(validRefreshBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	service := &mockAuthService{tokens: TokenPair{AccessToken: "new-access", RefreshToken: "new-refresh"}}
+
+	NewHandler(service).Refresh(rec, req)
+
+	assert.Equal(t, "old-refresh", service.receivedRefreshToken)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.JSONEq(t, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":300}`, rec.Body.String())
+}
+
+func TestRefreshHandlerErrors(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		serviceErr error
+		wantCalls  int
+		wantStatus int
+		wantError  string
+	}{
+		{"malformed JSON", `{"refresh_token":`, nil, 0, http.StatusBadRequest, "invalid JSON"},
+		{"missing refresh token", `{}`, nil, 0, http.StatusBadRequest, "refresh_token is required"},
+		{"empty refresh token", `{"refresh_token":""}`, nil, 0, http.StatusBadRequest, "refresh_token is required"},
+		{"invalid refresh token", validRefreshBody, fmt.Errorf("refresh: %w", ErrInvalidRefreshToken), 1, http.StatusUnauthorized, "invalid refresh token"},
+		{"unexpected service error", validRefreshBody, errors.New("database unavailable"), 1, http.StatusInternalServerError, "internal server error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &mockAuthService{err: tt.serviceErr}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/refresh", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			NewHandler(service).Refresh(rec, req)
+
+			assert.Equal(t, tt.wantCalls, service.refreshCalls)
 			assert.Equal(t, tt.wantStatus, rec.Code)
 			assert.JSONEq(t, fmt.Sprintf(`{"error":%q}`, tt.wantError), rec.Body.String())
 		})

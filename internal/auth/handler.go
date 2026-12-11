@@ -29,10 +29,6 @@ type loginResponse struct {
 	ExpiresIn    int64  `json:"expires_in"`
 }
 
-type logoutRequest struct {
-	RefreshToken string `json:"refresh_token" validate:"required"`
-}
-
 // Login authenticates a registered user.
 //
 // @Summary Log in with email and password
@@ -77,6 +73,10 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type logoutRequest struct {
+	RefreshToken string `json:"refresh_token" validate:"required"`
+}
+
 // Logout revokes the provided refresh token.
 //
 // @Summary Log out
@@ -114,4 +114,53 @@ func (h Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token" validate:"required"`
+}
+
+type refreshResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int64  `json:"expires_in"`
+}
+
+// Refresh rotates the provided refresh token.
+//
+// @Summary Refresh tokens
+// @Accept json
+// @Produce json
+// @Param request body refreshRequest true "Refresh token to rotate"
+// @Success 200 {object} refreshResponse
+// @Failure 400 {object} json.ErrorResponse
+// @Failure 401 {object} json.ErrorResponse
+// @Failure 500 {object} json.ErrorResponse
+// @Router /api/v1/refresh [post]
+func (h Handler) Refresh(w http.ResponseWriter, r *http.Request) {
+	var req refreshRequest
+	if err := json.Read(r, &req); err != nil {
+		json.WriteError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	if err := validation.Struct(req); err != nil {
+		json.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	tokens, err := h.service.Refresh(r.Context(), req.RefreshToken)
+	if errors.Is(err, ErrInvalidRefreshToken) {
+		json.WriteError(w, http.StatusUnauthorized, ErrInvalidRefreshToken.Error())
+		return
+	}
+	if err != nil {
+		logx.FromContext(r.Context()).Error("refresh failed",
+			"route", r.Pattern, "status", http.StatusInternalServerError, "error", err)
+		json.WriteError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	json.Write(w, http.StatusOK, refreshResponse{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, ExpiresIn: int64(accessTokenLifetime.Seconds())})
 }
