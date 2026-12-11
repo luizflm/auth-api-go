@@ -17,6 +17,7 @@ type mockAuthService struct {
 	err                  error
 	loginCalls           int
 	refreshCalls         int
+	logoutCalls          int
 	receivedRefreshToken string
 }
 
@@ -29,8 +30,10 @@ func (m *mockAuthService) Refresh(_ context.Context, token string) (TokenPair, e
 	m.receivedRefreshToken = token
 	return m.tokens, m.err
 }
-func (*mockAuthService) Logout(context.Context, string) error {
-	panic("unexpected Logout call")
+func (m *mockAuthService) Logout(_ context.Context, token string) error {
+	m.logoutCalls++
+	m.receivedRefreshToken = token
+	return m.err
 }
 
 const validLoginBody = `{"email":"test@example.com","password":"test-password"}`
@@ -81,6 +84,53 @@ func TestLoginHandlerErrors(t *testing.T) {
 			} else {
 				assert.Equal(t, 1, service.loginCalls)
 			}
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.JSONEq(t, fmt.Sprintf(`{"error":%q}`, tt.wantError), rec.Body.String())
+		})
+	}
+}
+
+const validLogoutBody = `{"refresh_token":"old-refresh"}`
+
+func TestLogoutHandler(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/logout", strings.NewReader(validLogoutBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	service := &mockAuthService{}
+
+	NewHandler(service).Logout(rec, req)
+
+	assert.Equal(t, 1, service.logoutCalls)
+	assert.Equal(t, "old-refresh", service.receivedRefreshToken)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Empty(t, rec.Body.String())
+}
+
+func TestLogoutHandlerErrors(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		serviceErr error
+		wantCalls  int
+		wantStatus int
+		wantError  string
+	}{
+		{"malformed JSON", `{"refresh_token":`, nil, 0, http.StatusBadRequest, "invalid JSON"},
+		{"missing refresh token", `{}`, nil, 0, http.StatusBadRequest, "refresh_token is required"},
+		{"empty refresh token", `{"refresh_token":""}`, nil, 0, http.StatusBadRequest, "refresh_token is required"},
+		{"invalid refresh token", validLogoutBody, fmt.Errorf("logout: %w", ErrInvalidRefreshToken), 1, http.StatusBadRequest, "invalid refresh token"},
+		{"unexpected service error", validLogoutBody, errors.New("database unavailable"), 1, http.StatusInternalServerError, "internal server error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &mockAuthService{err: tt.serviceErr}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/logout", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			NewHandler(service).Logout(rec, req)
+
+			assert.Equal(t, tt.wantCalls, service.logoutCalls)
 			assert.Equal(t, tt.wantStatus, rec.Code)
 			assert.JSONEq(t, fmt.Sprintf(`{"error":%q}`, tt.wantError), rec.Body.String())
 		})

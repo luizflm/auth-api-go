@@ -56,6 +56,9 @@ func (m *mockAuthRepository) StoreRefreshToken(_ context.Context, userID int64, 
 }
 
 func (m *mockAuthRepository) RevokeRefreshToken(_ context.Context, id string) error {
+	if m.unavailableMethod == "RevokeRefreshToken" {
+		return errDatabaseUnavailable
+	}
 	for i := range m.tokens {
 		if m.tokens[i].id == id {
 			m.tokens[i].revoked = true
@@ -189,6 +192,71 @@ func refreshFixture(t *testing.T) (SignedToken, storedRefreshToken) {
 		id: token.Claims.ID, userID: userID,
 		hash: hashToken(token.Raw), expiresAt: token.Claims.ExpiresAt.Time,
 	}
+}
+
+func TestLogout(t *testing.T) {
+	token, stored := refreshFixture(t)
+	access, err := GenerateAccessToken(stored.userID)
+	require.NoError(t, err)
+	ctx := WithAccessToken(t.Context(), access)
+	otherSession := storedRefreshToken{id: "another-session", userID: stored.userID, expiresAt: stored.expiresAt}
+	repo := &mockAuthRepository{tokens: []storedRefreshToken{stored, otherSession}}
+	service := NewService(repo)
+
+	require.NoError(t, service.Logout(ctx, token.Raw))
+	stored.revoked = true
+	assert.Equal(t, []storedRefreshToken{stored, otherSession}, repo.tokens)
+
+	require.NoError(t, service.Logout(ctx, token.Raw))
+	assert.Equal(t, []storedRefreshToken{stored, otherSession}, repo.tokens)
+}
+
+func TestLogoutValidation(t *testing.T) {
+	token, stored := refreshFixture(t)
+	access, err := GenerateAccessToken(stored.userID)
+	require.NoError(t, err)
+	otherAccess, err := GenerateAccessToken(stored.userID + 1)
+	require.NoError(t, err)
+	expired, err := generateToken(stored.userID, RefreshTokenType, -time.Hour)
+	require.NoError(t, err)
+	badSignature, err := jwt.NewWithClaims(jwt.SigningMethodHS256, token.Claims).SignedString([]byte("other-key"))
+	require.NoError(t, err)
+
+	ctx := WithAccessToken(t.Context(), access)
+	otherCtx := WithAccessToken(t.Context(), otherAccess)
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		raw     string
+		wantErr error
+	}{
+		{"expired token", ctx, expired.Raw, nil},
+		{"expired token from another user", otherCtx, expired.Raw, ErrInvalidRefreshToken},
+		{"active token from another user", otherCtx, token.Raw, ErrInvalidRefreshToken},
+		{"missing access token in context", t.Context(), token.Raw, ErrInvalidRefreshToken},
+		{"access token supplied for logout", ctx, access.Raw, ErrInvalidRefreshToken},
+		{"invalid signature", ctx, badSignature, ErrInvalidRefreshToken},
+		{"malformed token", ctx, "malformed", ErrInvalidRefreshToken},
+		{"empty token", ctx, "", ErrInvalidRefreshToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &mockAuthRepository{tokens: []storedRefreshToken{stored}}
+			err := NewService(repo).Logout(tc.ctx, tc.raw)
+			assert.ErrorIs(t, err, tc.wantErr)
+			assert.Equal(t, []storedRefreshToken{stored}, repo.tokens)
+		})
+	}
+}
+
+func TestLogoutRevocationError(t *testing.T) {
+	token, stored := refreshFixture(t)
+	access, err := GenerateAccessToken(stored.userID)
+	require.NoError(t, err)
+	repo := &mockAuthRepository{unavailableMethod: "RevokeRefreshToken", tokens: []storedRefreshToken{stored}}
+
+	err = NewService(repo).Logout(WithAccessToken(t.Context(), access), token.Raw)
+	assert.ErrorIs(t, err, errDatabaseUnavailable)
+	assert.Equal(t, []storedRefreshToken{stored}, repo.tokens)
 }
 
 func TestRefresh(t *testing.T) {
