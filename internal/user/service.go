@@ -7,6 +7,7 @@ import (
 )
 
 type Service interface {
+	GetByID(ctx context.Context, id int64) (User, error)
 	CreateUser(ctx context.Context, req createUserRequest) (User, error)
 }
 
@@ -37,4 +38,8 @@ func (s UserService) CreateUser(ctx context.Context, req createUserRequest) (Use
 		return User{}, err
 	}
 	return u, nil
+}
+
+func (s UserService) GetByID(ctx context.Context, id int64) (User, error) {
+	return s.repo.GetByID(ctx, id)
 }

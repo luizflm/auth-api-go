@@ -10,11 +10,16 @@ import (
 )
 
 type mockUserRepository struct {
-	create func(context.Context, *User) error
+	create  func(context.Context, *User) error
+	getByID func(context.Context, int64) (User, error)
 }
 
 func (m mockUserRepository) Create(ctx context.Context, u *User) error {
 	return m.create(ctx, u)
+}
+
+func (m mockUserRepository) GetByID(ctx context.Context, id int64) (User, error) {
+	return m.getByID(ctx, id)
 }
 
 func TestCreateUserService(t *testing.T) {
@@ -56,6 +61,32 @@ func TestCreateUserServiceErrors(t *testing.T) {
 
 			assert.ErrorIs(t, err, tt.wantErr)
 			assert.Equal(t, User{}, got)
+		})
+	}
+}
+
+func TestGetByIDService(t *testing.T) {
+	const id int64 = 42
+	for _, tt := range []struct {
+		name string
+		user User
+		err  error
+	}{
+		{name: "found", user: User{ID: id, Name: "Test User", Email: "test@example.com"}},
+		{name: "missing", err: ErrUserNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			repo := mockUserRepository{getByID: func(gotCtx context.Context, gotID int64) (User, error) {
+				assert.Same(t, ctx, gotCtx)
+				assert.Equal(t, id, gotID)
+				return tt.user, tt.err
+			}}
+
+			got, err := NewService(repo).GetByID(ctx, id)
+
+			assert.Equal(t, tt.user, got)
+			assert.ErrorIs(t, err, tt.err)
 		})
 	}
 }

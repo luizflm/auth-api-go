@@ -9,10 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/luizflm/auth-api-go/internal/auth"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type mockUserService struct {
+	getByID    func(context.Context, int64) (User, error)
 	createUser func(context.Context, createUserRequest) (User, error)
 }
 
@@ -91,6 +94,38 @@ func TestCreateUserHandlerErrors(t *testing.T) {
 					assert.Equal(t, tt.wantError, response.Error)
 				}
 			}
+		})
+	}
+}
+
+func (m mockUserService) GetByID(ctx context.Context, id int64) (User, error) {
+	return m.getByID(ctx, id)
+}
+
+func TestMeHandler(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		body   string
+	}{
+		{"success", nil, 200, `{"id":42,"name":"Test User","email":"me@example.com","created_at":null}`},
+		{"unknown user", ErrUserNotFound, 404, `{"error":"user not found"}`},
+		{"lookup failure", errors.New("database unavailable"), 500, `{"error":"internal server error"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := mockUserService{getByID: func(ctx context.Context, id int64) (User, error) {
+				require.Equal(t, int64(42), id)
+				return User{ID: id, Name: "Test User", Email: "me@example.com", Password: "stored-hash"}, tc.err
+			}}
+			var token auth.SignedToken
+			token.Claims.Subject = "42"
+			ctx := auth.WithAccessToken(t.Context(), token)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/me", nil)
+			rec := httptest.NewRecorder()
+			NewHandler(service).Me(rec, req)
+			require.Equal(t, tc.status, rec.Code)
+			require.JSONEq(t, tc.body, rec.Body.String())
 		})
 	}
 }

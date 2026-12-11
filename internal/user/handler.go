@@ -2,10 +2,12 @@ package user
 
 import (
 	"errors"
-	"github.com/luizflm/auth-api-go/internal/logx"
 	"net/http"
+	"strconv"
 
+	"github.com/luizflm/auth-api-go/internal/auth"
 	"github.com/luizflm/auth-api-go/internal/json"
+	"github.com/luizflm/auth-api-go/internal/logx"
 	"github.com/luizflm/auth-api-go/internal/validation"
 )
 
@@ -60,4 +62,37 @@ func (h Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.Write(w, http.StatusCreated, createdUser)
+}
+
+// Me returns the authenticated user's profile.
+//
+// @Summary Get the authenticated user's profile
+// @Security BearerAuth
+// @Produce json
+// @Success 200 {object} User
+// @Failure 401 {object} json.ErrorResponse
+// @Failure 404 {object} json.ErrorResponse
+// @Failure 500 {object} json.ErrorResponse
+// @Router /api/v1/me [get]
+func (h Handler) Me(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	token, ok := auth.AccessTokenFromContext(ctx)
+	id, err := strconv.ParseInt(token.Claims.Subject, 10, 64)
+	if !ok || err != nil || id <= 0 {
+		json.WriteError(w, http.StatusUnauthorized, "invalid access token")
+		return
+	}
+
+	profile, err := h.service.GetByID(ctx, id)
+	if errors.Is(err, ErrUserNotFound) {
+		json.WriteError(w, http.StatusNotFound, ErrUserNotFound.Error())
+		return
+	}
+	if err != nil {
+		logx.FromContext(ctx).Error("user profile lookup failed", "route", r.Pattern, "error", err)
+		json.WriteError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+
+	json.Write(w, http.StatusOK, profile)
 }

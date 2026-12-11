@@ -32,6 +32,7 @@ func registerUserRoutes(mux *http.ServeMux, db *sql.DB) {
 	svc := user.NewService(repo)
 	handler := user.NewHandler(svc)
 	mux.HandleFunc("POST /api/v1/register", handler.CreateUser)
+	mux.Handle("GET /api/v1/me", middleware.RequireAuth(http.HandlerFunc(handler.Me)))
 }
 
 func registerAuthRoutes(mux *http.ServeMux, db *sql.DB) {

@@ -9,6 +9,7 @@ import (
 )
 
 type Repository interface {
+	GetByID(ctx context.Context, id int64) (User, error)
 	Create(ctx context.Context, user *User) error
 }
 
@@ -30,4 +31,17 @@ func (r UserRepository) Create(ctx context.Context, u *User) error {
 		return ErrEmailAlreadyExists
 	}
 	return err
+}
+
+func (r UserRepository) GetByID(ctx context.Context, id int64) (User, error) {
+	const query = "SELECT id, name, email, created_at FROM users WHERE id = $1"
+	var u User
+	err := r.db.QueryRowContext(ctx, query, id).Scan(&u.ID, &u.Name, &u.Email, &u.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrUserNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	return u, nil
 }
