@@ -72,6 +72,43 @@ func TestApplyLogsTheRequestIDInMiddlewareAndHandler(t *testing.T) {
 	requireRequestLogs(t, logs, request, response, "request started", "inside handler", "request completed")
 }
 
+func TestApplyCORS(t *testing.T) {
+	const origin = "http://localhost:5173"
+	calls := 0
+	handler := middleware.Apply(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/register", nil)
+	preflight.Header.Set("Origin", origin)
+	preflight.Header.Set("Access-Control-Request-Method", "POST")
+	preflight.Header.Set("Access-Control-Request-Headers", "content-type, authorization")
+	response := serve(handler, preflight)
+
+	require.Zero(t, calls)
+	require.Equal(t, http.StatusNoContent, response.Code)
+	require.Empty(t, response.Body.String())
+	headers := response.Result().Header
+	require.Equal(t, origin, headers.Get("Access-Control-Allow-Origin"))
+	require.Equal(t, "GET, POST", headers.Get("Access-Control-Allow-Methods"))
+	require.Equal(t, "Content-Type, Authorization", headers.Get("Access-Control-Allow-Headers"))
+
+	request := httptest.NewRequest(http.MethodPost, "/register", nil)
+	request.Header.Set("Origin", origin)
+	response = serve(handler, request)
+	require.Equal(t, 1, calls)
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, origin, response.Result().Header.Get("Access-Control-Allow-Origin"))
+
+	preflight.Header.Set("Origin", "https://other.example.com")
+	response = serve(handler, preflight)
+	require.Equal(t, 2, calls)
+	require.Empty(t, response.Result().Header.Get("Access-Control-Allow-Origin"))
+	require.Empty(t, response.Result().Header.Get("Access-Control-Allow-Methods"))
+	require.Empty(t, response.Result().Header.Get("Access-Control-Allow-Headers"))
+}
+
 func TestApplyLogsRateLimitedRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureLogs(t)

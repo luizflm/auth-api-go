@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,9 +16,8 @@ import (
 
 const requestIDHeader = "X-Request-ID"
 
-// Apply assigns a request ID and logs each request before enforcing the rate limit.
 func Apply(next http.Handler) http.Handler {
-	return requestID(logging(rateLimit(next)))
+	return requestID(logging(cors(rateLimit(next))))
 }
 
 func RequireAuth(next http.Handler) http.Handler {
@@ -66,6 +66,27 @@ func rateLimit(next http.Handler) http.Handler {
 		if !limiter.Allow() {
 			json.WriteError(w, http.StatusTooManyRequests, "Rate limit exceeded")
 			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func cors(next http.Handler) http.Handler {
+	allowedOrigins := []string{
+		"http://localhost:5173",
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		origin := r.Header.Get("Origin")
+		if slices.Contains(allowedOrigins, origin) {
+			h.Set("Access-Control-Allow-Origin", origin)
+			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+				h.Set("Access-Control-Allow-Methods", "GET, POST")
+				h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
