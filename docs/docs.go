@@ -40,6 +40,12 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/auth.loginResponse"
+                        },
+                        "headers": {
+                            "Set-Cookie": {
+                                "type": "string",
+                                "description": "HttpOnly refresh_token cookie, valid for 7 days"
+                            }
                         }
                     },
                     "400": {
@@ -50,6 +56,12 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/json.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/json.ErrorResponse"
                         }
@@ -70,27 +82,20 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Send the HttpOnly refresh_token cookie with no request body.",
                 "produces": [
                     "application/json"
                 ],
                 "summary": "Log out",
-                "parameters": [
-                    {
-                        "description": "Refresh token to revoke",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/auth.logoutRequest"
-                        }
-                    }
-                ],
                 "responses": {
                     "204": {
-                        "description": "No Content"
+                        "description": "No Content",
+                        "headers": {
+                            "Set-Cookie": {
+                                "type": "string",
+                                "description": "Expires the refresh_token cookie"
+                            }
+                        }
                     },
                     "400": {
                         "description": "Bad Request",
@@ -100,6 +105,12 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/json.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/json.ErrorResponse"
                         }
@@ -154,39 +165,32 @@ const docTemplate = `{
         },
         "/api/v1/refresh": {
             "post": {
-                "consumes": [
-                    "application/json"
-                ],
+                "description": "Send the HttpOnly refresh_token cookie with no request body.",
                 "produces": [
                     "application/json"
                 ],
                 "summary": "Refresh tokens",
-                "parameters": [
-                    {
-                        "description": "Refresh token to rotate",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/auth.refreshRequest"
-                        }
-                    }
-                ],
                 "responses": {
                     "200": {
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/auth.refreshResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "$ref": "#/definitions/json.ErrorResponse"
+                        },
+                        "headers": {
+                            "Set-Cookie": {
+                                "type": "string",
+                                "description": "HttpOnly refresh_token cookie, valid for 7 days"
+                            }
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/json.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/json.ErrorResponse"
                         }
@@ -275,32 +279,7 @@ const docTemplate = `{
                 "expires_in": {
                     "type": "integer"
                 },
-                "refresh_token": {
-                    "type": "string"
-                },
                 "token_type": {
-                    "type": "string"
-                }
-            }
-        },
-        "auth.logoutRequest": {
-            "type": "object",
-            "required": [
-                "refresh_token"
-            ],
-            "properties": {
-                "refresh_token": {
-                    "type": "string"
-                }
-            }
-        },
-        "auth.refreshRequest": {
-            "type": "object",
-            "required": [
-                "refresh_token"
-            ],
-            "properties": {
-                "refresh_token": {
                     "type": "string"
                 }
             }
@@ -313,9 +292,6 @@ const docTemplate = `{
                 },
                 "expires_in": {
                     "type": "integer"
-                },
-                "refresh_token": {
-                    "type": "string"
                 }
             }
         },

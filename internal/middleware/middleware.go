@@ -17,7 +17,9 @@ import (
 const requestIDHeader = "X-Request-ID"
 
 func Apply(next http.Handler) http.Handler {
-	return requestID(logging(cors(rateLimit(next))))
+	allowedOrigins := []string{"http://localhost:5173"}
+	handler := csrf(rateLimit(next), allowedOrigins)
+	return requestID(logging(cors(handler, allowedOrigins)))
 }
 
 func RequireAuth(next http.Handler) http.Handler {
@@ -71,15 +73,30 @@ func rateLimit(next http.Handler) http.Handler {
 	})
 }
 
-func cors(next http.Handler) http.Handler {
-	allowedOrigins := []string{
-		"http://localhost:5173",
+func csrf(next http.Handler, allowedOrigins []string) http.Handler {
+	protection := http.NewCrossOriginProtection()
+	for _, origin := range allowedOrigins {
+		if err := protection.AddTrustedOrigin(origin); err != nil {
+			panic(err)
+		}
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := protection.Check(r); err != nil {
+			json.WriteError(w, http.StatusForbidden, "cross-origin request denied")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func cors(next http.Handler, allowedOrigins []string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		origin := r.Header.Get("Origin")
+		h.Add("Vary", "Origin")
 		if slices.Contains(allowedOrigins, origin) {
+			h.Set("Access-Control-Allow-Credentials", "true")
 			h.Set("Access-Control-Allow-Origin", origin)
 			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 				h.Set("Access-Control-Allow-Methods", "GET, POST")

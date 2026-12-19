@@ -90,16 +90,21 @@ func TestApplyCORS(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, response.Code)
 	require.Empty(t, response.Body.String())
 	headers := response.Result().Header
+	require.Equal(t, "true", headers.Get("Access-Control-Allow-Credentials"))
 	require.Equal(t, origin, headers.Get("Access-Control-Allow-Origin"))
 	require.Equal(t, "GET, POST", headers.Get("Access-Control-Allow-Methods"))
 	require.Equal(t, "Content-Type, Authorization", headers.Get("Access-Control-Allow-Headers"))
 
 	request := httptest.NewRequest(http.MethodPost, "/register", nil)
 	request.Header.Set("Origin", origin)
+	request.Header.Set("Sec-Fetch-Site", "same-site")
 	response = serve(handler, request)
 	require.Equal(t, 1, calls)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Equal(t, origin, response.Result().Header.Get("Access-Control-Allow-Origin"))
+
+	require.Equal(t, "true", response.Header().Get("Access-Control-Allow-Credentials"))
+	require.Contains(t, response.Header().Values("Vary"), "Origin")
 
 	preflight.Header.Set("Origin", "https://other.example.com")
 	response = serve(handler, preflight)
@@ -107,6 +112,21 @@ func TestApplyCORS(t *testing.T) {
 	require.Empty(t, response.Result().Header.Get("Access-Control-Allow-Origin"))
 	require.Empty(t, response.Result().Header.Get("Access-Control-Allow-Methods"))
 	require.Empty(t, response.Result().Header.Get("Access-Control-Allow-Headers"))
+}
+
+func TestApplyCSRF(t *testing.T) {
+	handler := middleware.Apply(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("blocked request reached handler")
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/register", nil)
+	request.Header.Set("Origin", "https://other.example.com")
+	for _, site := range []string{"same-site", "cross-site", ""} {
+		request.Header.Set("Sec-Fetch-Site", site)
+		response := serve(handler, request)
+		require.Equal(t, http.StatusForbidden, response.Code)
+		require.Empty(t, response.Header().Get("Access-Control-Allow-Credentials"))
+		require.Contains(t, response.Header().Values("Vary"), "Origin")
+	}
 }
 
 func TestApplyLogsRateLimitedRequests(t *testing.T) {

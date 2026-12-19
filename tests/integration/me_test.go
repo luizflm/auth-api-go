@@ -28,12 +28,11 @@ func TestMe(t *testing.T) {
 	defer login.Body.Close()
 	require.Equal(t, http.StatusOK, login.StatusCode)
 	var tokens struct {
-		Access  string `json:"access_token"`
-		Refresh string `json:"refresh_token"`
+		Access string `json:"access_token"`
 	}
 	require.NoError(t, json.NewDecoder(login.Body).Decode(&tokens))
 	require.NotEmpty(t, tokens.Access)
-	require.NotEmpty(t, tokens.Refresh)
+	refresh := refreshCookieValue(t, login)
 
 	for _, tc := range []struct {
 		name, token string
@@ -42,7 +41,7 @@ func TestMe(t *testing.T) {
 		{"current user", tokens.Access, http.StatusOK},
 		{"missing token", "", http.StatusUnauthorized},
 		{"invalid token", "malformed", http.StatusUnauthorized},
-		{"refresh token", tokens.Refresh, http.StatusUnauthorized},
+		{"refresh token", refresh, http.StatusUnauthorized},
 		{"deleted user", tokens.Access, http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

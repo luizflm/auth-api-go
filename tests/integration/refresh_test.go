@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 type refreshPair struct {
 	Access    string `json:"access_token"`
-	Refresh   string `json:"refresh_token"`
+	Refresh   string `json:"-"`
 	ExpiresIn int64  `json:"expires_in"`
 }
 
@@ -43,31 +44,18 @@ func TestRefreshRotatesTokens(t *testing.T) {
 	require.Nil(t, refreshTokenRevokedAt(t, db, refresh.ID))
 }
 
-func TestRefreshRejectsInvalidRequestBody(t *testing.T) {
-	ts, _ := setupTestServer(t)
-	for _, tc := range []struct{ name, body string }{
-		{"malformed JSON", "{"},
-		{"missing token", "{}"},
-		{"empty token", refreshRequestBody("")},
-		{"wrong token type", `{"refresh_token":42}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			postRefresh(t, ts, tc.body, http.StatusBadRequest)
-		})
-	}
-}
-
 func TestRefreshRejectsInvalidTokens(t *testing.T) {
 	ts, db, session := setupRefreshTest(t)
 	expired := registerExpiredRefreshToken(t, db, session.RefreshClaims)
 	for _, tc := range []struct{ name, token string }{
+		{"missing cookie", ""},
 		{"malformed token", "malformed"},
 		{"access token", session.Access},
 		{"expired token", expired},
 		{"wrong signature", signRefreshToken(t, session.RefreshClaims, "unrelated-test-key")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			postRefresh(t, ts, refreshRequestBody(tc.token), http.StatusUnauthorized)
+			postRefresh(t, ts, tc.token, http.StatusUnauthorized)
 			require.Nil(t, refreshTokenRevokedAt(t, db, session.RefreshClaims.ID))
 		})
 	}
@@ -78,7 +66,7 @@ func TestRefreshRejectsUnregisteredTokenAndRevokesSession(t *testing.T) {
 	unregistered, err := auth.GenerateRefreshToken(1)
 	require.NoError(t, err)
 
-	postRefresh(t, ts, refreshRequestBody(unregistered.Raw), http.StatusUnauthorized)
+	postRefresh(t, ts, unregistered.Raw, http.StatusUnauthorized)
 	require.NotNil(t, refreshTokenRevokedAt(t, db, session.RefreshClaims.ID))
 }
 
@@ -91,10 +79,10 @@ func TestRefreshReplayRevokesActiveSessions(t *testing.T) {
 	require.Nil(t, refreshTokenRevokedAt(t, db, refresh.ID))
 	require.Nil(t, refreshTokenRevokedAt(t, db, other.RefreshClaims.ID))
 
-	postRefresh(t, ts, refreshRequestBody(session.Refresh), http.StatusUnauthorized)
+	postRefresh(t, ts, session.Refresh, http.StatusUnauthorized)
 	require.NotNil(t, refreshTokenRevokedAt(t, db, refresh.ID))
 	require.NotNil(t, refreshTokenRevokedAt(t, db, other.RefreshClaims.ID))
-	postRefresh(t, ts, refreshRequestBody(pair.Refresh), http.StatusUnauthorized)
+	postRefresh(t, ts, pair.Refresh, http.StatusUnauthorized)
 }
 
 type refreshSession struct {
@@ -121,6 +109,7 @@ func loginForRefresh(t *testing.T, ts *httptest.Server) refreshSession {
 
 	var pair refreshPair
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&pair))
+	pair.Refresh = refreshCookieValue(t, resp)
 	claims, err := auth.Verify(pair.Refresh)
 	require.NoError(t, err)
 	return refreshSession{refreshPair: pair, RefreshClaims: claims}
@@ -128,24 +117,26 @@ func loginForRefresh(t *testing.T, ts *httptest.Server) refreshSession {
 
 func rotateRefreshToken(t *testing.T, ts *httptest.Server, token string) refreshPair {
 	t.Helper()
-	resp := postRefresh(t, ts, refreshRequestBody(token), http.StatusOK)
+	resp := postRefresh(t, ts, token, http.StatusOK)
 	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
 	var pair refreshPair
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&pair))
+	pair.Refresh = refreshCookieValue(t, resp)
 	return pair
 }
 
-func postRefresh(t *testing.T, ts *httptest.Server, body string, wantStatus int) *http.Response {
+func postRefresh(t *testing.T, ts *httptest.Server, token string, wantStatus int) *http.Response {
 	t.Helper()
-	resp, err := ts.Client().Post(ts.URL+"/api/v1/refresh", "application/json", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/refresh", nil)
+	require.NoError(t, err)
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: "refresh_token", Value: token})
+	}
+	resp, err := ts.Client().Do(req)
 	require.NoError(t, err)
 	t.Cleanup(func() { resp.Body.Close() })
 	require.Equal(t, wantStatus, resp.StatusCode)
 	return resp
-}
-
-func refreshRequestBody(token string) string {
-	return fmt.Sprintf(`{"refresh_token":%q}`, token)
 }
 
 func signRefreshToken(t *testing.T, claims auth.TokenClaims, key string) string {
@@ -172,4 +163,36 @@ func refreshTokenRevokedAt(t *testing.T, db *sql.DB, tokenID string) *time.Time 
 	err := db.QueryRowContext(t.Context(), "SELECT revoked_at FROM refresh_tokens WHERE token_id = $1", tokenID).Scan(&revokedAt)
 	require.NoError(t, err)
 	return revokedAt
+}
+
+func TestBrowserSession(t *testing.T) {
+	t.Setenv("ENV", "development")
+	ts, _ := setupTestServer(t)
+	registered := registerUser(t, ts, "Browser", "refresh@example.com", "test-password")
+	registered.Body.Close()
+	require.Equal(t, http.StatusCreated, registered.StatusCode)
+
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	client := ts.Client()
+	client.Jar = jar
+	session := loginForRefresh(t, ts)
+
+	// Let the client store and replace the cookie without copying the JWT.
+	resp, err := client.Post(ts.URL+"/api/v1/refresh", "", nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NotEqual(t, session.Refresh, refreshCookieValue(t, resp))
+	var pair refreshPair
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&pair))
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/logout", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+pair.Access)
+	logout, err := client.Do(req)
+	require.NoError(t, err)
+	defer logout.Body.Close()
+	require.Equal(t, http.StatusNoContent, logout.StatusCode)
+	require.Empty(t, jar.Cookies(resp.Request.URL))
 }

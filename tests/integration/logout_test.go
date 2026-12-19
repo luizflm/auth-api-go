@@ -3,7 +3,6 @@ package integration_test
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,7 @@ import (
 
 func TestLogout(t *testing.T) {
 	ts, db, session := setupLogoutTest(t)
-	postLogout(t, ts, session.Access, logoutBody(session.Refresh), http.StatusNoContent)
+	postLogout(t, ts, session.Access, session.Refresh, http.StatusNoContent)
 	require.NotNil(t, revokedAt(t, db, session.RefreshClaims.ID))
 }
 
@@ -26,19 +25,19 @@ func TestLogoutRevokesOnlyTheRequestedSession(t *testing.T) {
 	ts, db, current := setupLogoutTest(t)
 	otherSession := loginForLogout(t, ts)
 
-	postLogout(t, ts, current.Access, logoutBody(otherSession.Refresh), http.StatusNoContent)
+	postLogout(t, ts, current.Access, otherSession.Refresh, http.StatusNoContent)
 	require.NotNil(t, revokedAt(t, db, otherSession.RefreshClaims.ID))
 	require.Nil(t, revokedAt(t, db, current.RefreshClaims.ID))
 }
 
 func TestLogoutPreservesFirstRevocationTime(t *testing.T) {
 	ts, db, session := setupLogoutTest(t)
-	body := logoutBody(session.Refresh)
-	postLogout(t, ts, session.Access, body, http.StatusNoContent)
+
+	postLogout(t, ts, session.Access, session.Refresh, http.StatusNoContent)
 	firstRevocation := revokedAt(t, db, session.RefreshClaims.ID)
 	require.NotNil(t, firstRevocation)
 
-	postLogout(t, ts, session.Access, body, http.StatusNoContent)
+	postLogout(t, ts, session.Access, session.Refresh, http.StatusNoContent)
 	require.Equal(t, firstRevocation, revokedAt(t, db, session.RefreshClaims.ID))
 }
 
@@ -46,7 +45,7 @@ func TestLogoutExpiredRefreshToken(t *testing.T) {
 	ts, db, session := setupLogoutTest(t)
 	expired := storeExpiredRefreshToken(t, db, session.RefreshClaims)
 
-	postLogout(t, ts, session.Access, logoutBody(expired.Raw), http.StatusNoContent)
+	postLogout(t, ts, session.Access, expired.Raw, http.StatusNoContent)
 	require.Nil(t, revokedAt(t, db, expired.Claims.ID))
 }
 
@@ -54,12 +53,12 @@ func TestLogoutUnregisteredRefreshToken(t *testing.T) {
 	ts, _, session := setupLogoutTest(t)
 	unregistered, err := auth.GenerateRefreshToken(1)
 	require.NoError(t, err)
-	postLogout(t, ts, session.Access, logoutBody(unregistered.Raw), http.StatusNoContent)
+	postLogout(t, ts, session.Access, unregistered.Raw, http.StatusNoContent)
 }
 
 func TestLogoutRejectedRequests(t *testing.T) {
 	ts, db, session := setupLogoutTest(t)
-	body := logoutBody(session.Refresh)
+
 	expiredAccess, err := auth.Verify(session.Access)
 	require.NoError(t, err)
 	expiredAccess.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Hour))
@@ -69,20 +68,19 @@ func TestLogoutRejectedRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		access string
-		body   string
+		token  string
 		status int
 	}{
-		{"missing bearer token", "", body, http.StatusUnauthorized},
-		{"expired bearer token", signToken(t, expiredAccess, testJWTSecret), body, http.StatusUnauthorized},
-		{"invalid JSON", session.Access, "{", http.StatusBadRequest},
-		{"missing refresh token", session.Access, "{}", http.StatusBadRequest},
-		{"malformed refresh token", session.Access, logoutBody("malformed"), http.StatusBadRequest},
-		{"access token in body", session.Access, logoutBody(session.Access), http.StatusBadRequest},
-		{"missing token ID", session.Access, logoutBody(signToken(t, missingID, testJWTSecret)), http.StatusBadRequest},
-		{"wrong signature", session.Access, logoutBody(signToken(t, session.RefreshClaims, "unrelated-test-key")), http.StatusBadRequest},
+		{"missing bearer token", "", session.Refresh, http.StatusUnauthorized},
+		{"expired bearer token", signToken(t, expiredAccess, testJWTSecret), session.Refresh, http.StatusUnauthorized},
+		{"missing refresh token", session.Access, "", http.StatusUnauthorized},
+		{"malformed refresh token", session.Access, "malformed", http.StatusBadRequest},
+		{"access token in cookie", session.Access, session.Access, http.StatusBadRequest},
+		{"missing token ID", session.Access, signToken(t, missingID, testJWTSecret), http.StatusBadRequest},
+		{"wrong signature", session.Access, signToken(t, session.RefreshClaims, "unrelated-test-key"), http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			postLogout(t, ts, tc.access, tc.body, tc.status)
+			postLogout(t, ts, tc.access, tc.token, tc.status)
 			require.Nil(t, revokedAt(t, db, session.RefreshClaims.ID))
 		})
 	}
@@ -103,7 +101,7 @@ func TestLogoutRejectsRefreshTokenFromAnotherUser(t *testing.T) {
 		{"expired", expired.Raw, expired.Claims.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			postLogout(t, ts, otherUser.Raw, logoutBody(tc.refresh), http.StatusBadRequest)
+			postLogout(t, ts, otherUser.Raw, tc.refresh, http.StatusBadRequest)
 			require.Nil(t, revokedAt(t, db, tc.tokenID))
 		})
 	}
@@ -111,7 +109,7 @@ func TestLogoutRejectsRefreshTokenFromAnotherUser(t *testing.T) {
 
 type logoutSession struct {
 	Access        string           `json:"access_token"`
-	Refresh       string           `json:"refresh_token"`
+	Refresh       string           `json:"-"`
 	RefreshClaims auth.TokenClaims `json:"-"`
 }
 
@@ -136,6 +134,7 @@ func loginForLogout(t *testing.T, ts *httptest.Server) logoutSession {
 
 	var session logoutSession
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&session))
+	session.Refresh = refreshCookieValue(t, resp)
 
 	session.RefreshClaims, err = auth.Verify(session.Refresh)
 	require.NoError(t, err)
@@ -159,15 +158,13 @@ func signToken(t *testing.T, claims auth.TokenClaims, key string) string {
 	return raw
 }
 
-func logoutBody(token string) string {
-	return fmt.Sprintf(`{"refresh_token":%q}`, token)
-}
-
-func postLogout(t *testing.T, ts *httptest.Server, access, body string, wantStatus int) {
+func postLogout(t *testing.T, ts *httptest.Server, access, token string, wantStatus int) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/logout", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/logout", nil)
 	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.AddCookie(&http.Cookie{Name: "refresh_token", Value: token})
+	}
 	if access != "" {
 		req.Header.Set("Authorization", "Bearer "+access)
 	}
@@ -176,6 +173,9 @@ func postLogout(t *testing.T, ts *httptest.Server, access, body string, wantStat
 	defer resp.Body.Close()
 	require.Equal(t, wantStatus, resp.StatusCode)
 	if wantStatus == http.StatusNoContent {
+		require.Len(t, resp.Cookies(), 1)
+		require.Equal(t, "refresh_token", resp.Cookies()[0].Name)
+		require.Equal(t, -1, resp.Cookies()[0].MaxAge)
 		content, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		require.Empty(t, content)

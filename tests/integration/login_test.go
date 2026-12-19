@@ -42,10 +42,9 @@ func TestLogin(t *testing.T) {
 
 		if tc.status == 200 {
 			var body struct {
-				Token        string `json:"access_token"`
-				RefreshToken string `json:"refresh_token"`
-				Type         string `json:"token_type"`
-				Expires      int    `json:"expires_in"`
+				Token   string `json:"access_token"`
+				Type    string `json:"token_type"`
+				Expires int    `json:"expires_in"`
 			}
 			require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 
@@ -54,8 +53,9 @@ func TestLogin(t *testing.T) {
 			require.Equal(t, 300, body.Expires)
 
 			// The signed refresh token identifies the registered user and carries its own token ID.
+			refreshToken := refreshCookieValue(t, resp)
 			signingKey := func(*jwt.Token) (any, error) { return []byte(testJWTSecret), nil }
-			refresh, err := jwt.Parse(body.RefreshToken, signingKey, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
+			refresh, err := jwt.Parse(refreshToken, signingKey, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 			require.NoError(t, err)
 			refreshClaims := refresh.Claims.(jwt.MapClaims)
 			require.Equal(t, "refresh", refreshClaims["type"])
@@ -65,7 +65,7 @@ func TestLogin(t *testing.T) {
 			require.NoError(t, err)
 
 			// The issued token's hash must match an active database row with the same seven-day expiry as the JWT.
-			hash := sha256.Sum256([]byte(body.RefreshToken))
+			hash := sha256.Sum256([]byte(refreshToken))
 			var expiresAt time.Time
 			err = db.QueryRowContext(t.Context(),
 				"SELECT expires_at FROM refresh_tokens WHERE token_id = $1 AND user_id = 1 AND token_hash = $2 AND revoked_at IS NULL",
@@ -84,4 +84,14 @@ func TestLogin(t *testing.T) {
 			require.WithinDuration(t, time.Now().Add(5*time.Minute), exp.Time, 5*time.Second)
 		}
 	}
+}
+
+func refreshCookieValue(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	cookies := resp.Cookies()
+	require.Len(t, cookies, 1)
+	require.Equal(t, "refresh_token", cookies[0].Name)
+	require.True(t, cookies[0].HttpOnly)
+	require.NotEmpty(t, cookies[0].Value)
+	return cookies[0].Value
 }

@@ -23,10 +23,9 @@ type loginRequest struct {
 }
 
 type loginResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	ExpiresIn   int64  `json:"expires_in"`
 }
 
 // Login authenticates a registered user.
@@ -36,8 +35,10 @@ type loginResponse struct {
 // @Produce json
 // @Param request body loginRequest true "Login credentials"
 // @Success 200 {object} loginResponse
+// @Header 200 {string} Set-Cookie "HttpOnly refresh_token cookie, valid for 7 days"
 // @Failure 400 {object} json.ErrorResponse
 // @Failure 401 {object} json.ErrorResponse
+// @Failure 403 {object} json.ErrorResponse
 // @Failure 500 {object} json.ErrorResponse
 // @Router /api/v1/login [post]
 func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
@@ -64,44 +65,36 @@ func (h Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	setRefreshCookie(w, tokens.RefreshToken)
 	w.Header().Set("Cache-Control", "no-store")
 	json.Write(w, http.StatusOK, loginResponse{
-		AccessToken:  tokens.AccessToken,
-		RefreshToken: tokens.RefreshToken,
-		TokenType:    "Bearer",
-		ExpiresIn:    int64(accessTokenLifetime.Seconds()),
+		AccessToken: tokens.AccessToken,
+		TokenType:   "Bearer",
+		ExpiresIn:   int64(accessTokenLifetime.Seconds()),
 	})
-}
-
-type logoutRequest struct {
-	RefreshToken string `json:"refresh_token" validate:"required"`
 }
 
 // Logout revokes the provided refresh token.
 //
 // @Summary Log out
 // @Security BearerAuth
-// @Accept json
 // @Produce json
-// @Param request body logoutRequest true "Refresh token to revoke"
+// @Description Send the HttpOnly refresh_token cookie with no request body.
 // @Success 204 "No Content"
+// @Header 204 {string} Set-Cookie "Expires the refresh_token cookie"
 // @Failure 400 {object} json.ErrorResponse
 // @Failure 401 {object} json.ErrorResponse
+// @Failure 403 {object} json.ErrorResponse
 // @Failure 500 {object} json.ErrorResponse
 // @Router /api/v1/logout [post]
 func (h Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	var req logoutRequest
-	if err := json.Read(r, &req); err != nil {
-		json.WriteError(w, http.StatusBadRequest, "invalid JSON")
+	cookie, err := r.Cookie(refreshCookieName)
+	if err != nil || cookie.Value == "" {
+		json.WriteError(w, http.StatusUnauthorized, ErrInvalidRefreshToken.Error())
 		return
 	}
 
-	if err := validation.Struct(req); err != nil {
-		json.WriteError(w, http.StatusBadRequest, "refresh_token is required")
-		return
-	}
-
-	err := h.service.Logout(r.Context(), req.RefreshToken)
+	err = h.service.Logout(r.Context(), cookie.Value)
 	if errors.Is(err, ErrInvalidRefreshToken) {
 		json.WriteError(w, http.StatusBadRequest, ErrInvalidRefreshToken.Error())
 		return
@@ -113,43 +106,34 @@ func (h Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	setRefreshCookie(w, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type refreshRequest struct {
-	RefreshToken string `json:"refresh_token" validate:"required"`
-}
-
 type refreshResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
+	AccessToken string `json:"access_token"`
+	ExpiresIn   int64  `json:"expires_in"`
 }
 
 // Refresh rotates the provided refresh token.
 //
 // @Summary Refresh tokens
-// @Accept json
 // @Produce json
-// @Param request body refreshRequest true "Refresh token to rotate"
+// @Description Send the HttpOnly refresh_token cookie with no request body.
 // @Success 200 {object} refreshResponse
-// @Failure 400 {object} json.ErrorResponse
+// @Header 200 {string} Set-Cookie "HttpOnly refresh_token cookie, valid for 7 days"
 // @Failure 401 {object} json.ErrorResponse
+// @Failure 403 {object} json.ErrorResponse
 // @Failure 500 {object} json.ErrorResponse
 // @Router /api/v1/refresh [post]
 func (h Handler) Refresh(w http.ResponseWriter, r *http.Request) {
-	var req refreshRequest
-	if err := json.Read(r, &req); err != nil {
-		json.WriteError(w, http.StatusBadRequest, "invalid JSON")
+	cookie, err := r.Cookie(refreshCookieName)
+	if err != nil || cookie.Value == "" {
+		json.WriteError(w, http.StatusUnauthorized, ErrInvalidRefreshToken.Error())
 		return
 	}
 
-	if err := validation.Struct(req); err != nil {
-		json.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	tokens, err := h.service.Refresh(r.Context(), req.RefreshToken)
+	tokens, err := h.service.Refresh(r.Context(), cookie.Value)
 	if errors.Is(err, ErrInvalidRefreshToken) {
 		json.WriteError(w, http.StatusUnauthorized, ErrInvalidRefreshToken.Error())
 		return
@@ -161,6 +145,7 @@ func (h Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	setRefreshCookie(w, tokens.RefreshToken)
 	w.Header().Set("Cache-Control", "no-store")
-	json.Write(w, http.StatusOK, refreshResponse{AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, ExpiresIn: int64(accessTokenLifetime.Seconds())})
+	json.Write(w, http.StatusOK, refreshResponse{AccessToken: tokens.AccessToken, ExpiresIn: int64(accessTokenLifetime.Seconds())})
 }
